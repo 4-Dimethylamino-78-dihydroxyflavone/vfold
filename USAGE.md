@@ -12,8 +12,9 @@ Everything below is copy-pasteable into PowerShell.
 
 ### 1.1 Build the program
 
-You need Rust. If `cargo --version` prints nothing, install from
-<https://rustup.rs> first, then reopen PowerShell.
+You need Rust, installed with rustup. If `rustup --version` prints an error,
+install from <https://rustup.rs> first, then reopen PowerShell. The project is
+built with Rust 1.96.0; rustup downloads that version by itself the first time.
 
 ```powershell
 cd C:\path\to\vfold
