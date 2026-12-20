@@ -16,7 +16,10 @@ mod coverage;
 mod decode;
 mod descriptor;
 mod embed;
+mod fetch;
 mod gps;
+mod parts;
+mod sha256;
 mod video;
 
 use coverage::{Objective, Sim};
@@ -26,7 +29,8 @@ use std::time::Instant;
 struct Args {
     dir: PathBuf,
     k: usize,
-    model: PathBuf,
+    /// None: the default one, downloaded when it is nowhere.
+    model: Option<PathBuf>,
     size: usize,
     grid: usize,
     batch: usize,
@@ -71,15 +75,38 @@ struct Args {
     /// degrades honestly: CUDA -> DirectML -> CPU, each rung hard-failed rather
     /// than silently substituted. See `embed::Embedder::new`.
     device: String,
+    fetch: bool,
 }
+
+/// The default model in its two parts. model.onnx names the other and is what
+/// the rest of the world looks for, so it comes last.
+const MODEL: [fetch::Item; 2] = [
+    fetch::Item {
+        what: "the image model (DINOv3 ViT-S/16), weights",
+        name: "model.onnx_data",
+        url: "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/48988dfe73065df8d6f5ccc0edc7c8bcf307de41/onnx/model.onnx_data",
+        bytes: 86_347_776,
+        sha256: "1eff0bb9f4fdef831ca61c8bc2b5c88d8cc21ef4756d3b483d9b9c15d8d5d27f",
+        licence: "Meta's DINOv3 License",
+    },
+    fetch::Item {
+        what: "the image model (DINOv3 ViT-S/16), graph",
+        name: "model.onnx",
+        url: "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/48988dfe73065df8d6f5ccc0edc7c8bcf307de41/onnx/model.onnx",
+        bytes: 137_969,
+        sha256: "bb75e9e30ff382ecdbd150266445ab41272be4acc85fd3563218dd89781e36da",
+        licence: "Meta's DINOv3 License",
+    },
+];
 
 const USAGE: &str = "\
 vfold - fold a large image set down to the k views that best cover it
 
 USAGE:
     vfold <IMAGE_DIR | VIDEO_DIR | VIDEO_FILE> [OPTIONS]
+    vfold --fetch [--device <D>]
 
-Video input (.mp4/.mov/.m4v/.avi/.mkv, needs ffmpeg on PATH): every frame is
+Video input (.mp4/.mov/.m4v/.avi/.mkv, decoded by ffmpeg): every frame is
 sharpness-scored (Laplacian variance) and the sharpest frame per window is
 extracted at full resolution into --frames-dir, then selection runs on those
 candidates exactly as on photographs. frames_index.tsv maps each candidate
@@ -88,11 +115,13 @@ back to its clip, frame number and timestamp.
 OPTIONS:
     -k, --keep <N>          views to select                        [default: 64]
         --model <PATH>      DINOv3 ONNX  [default: <exe dir>\\model\\model.onnx,
-                            else %USERPROFILE%\\.cache\\vfold\\model.onnx]
+                            else %USERPROFILE%\\.cache\\vfold\\model.onnx,
+                            else downloaded]
         --size <PX>         model input edge, multiple of 16       [default: 448]
         --grid <G>          pooling grid edge (GxG regions)        [default: 4]
         --device <D>        auto | cuda | dml | cpu             [default: auto]
-                            auto tries CUDA then CPU. dml is opt-in
+                            auto tries CUDA where CUDA 12 and cuDNN 9
+                            are, then CPU. dml is opt-in
                             only: the current DINOv3 export crashes
                             the DirectML provider at runtime
         --batch <N>         frames per inference call; 0 = auto
@@ -119,7 +148,19 @@ OPTIONS:
     -o, --out <PATH>        write list here as well as stdout
         --json <PATH>       write diagnostics JSON
         --threads <N>       worker threads                    [default: cores-2]
+        --fetch             bring all that --device and video need
+                            beside vfold.exe, also what is already in
+                            the cache or on PATH, and stop
+        --no-fetch          never download (V_NO_FETCH=1 does the same)
     -h, --help
+
+What a run needs and does not find is downloaded once, into model\\ and runtime\\
+beside the executable, or .cache\\vfold and .cache\\v-tools under %USERPROFILE%
+where that folder cannot be written to: the model (86 MB, Meta's DINOv3 License)
+and, on Windows, ONNX Runtime (MIT; 13 MB, for CUDA 207 MB, for DirectML 25 MB)
+and, for video without ffmpeg beside vfold.exe or on PATH, ffmpeg (109 MB, GPLv3).
+V_FETCH_FROM=<folder or address> takes the files from there instead.
+For a machine with no network: vfold --fetch, then copy its whole folder.
 
 The objective defaults to saturated coverage with a UNIFORM cap. The textbook
 per-item cap of Lin & Bilmes (--objective proportional) is available but is not
@@ -132,19 +173,10 @@ fn parse() -> Result<Args, String> {
     if argv.is_empty() || argv.iter().any(|a| a == "-h" || a == "--help") {
         return Err(USAGE.to_string());
     }
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_default();
     let mut a = Args {
         dir: PathBuf::new(),
         k: 64,
-        // A self-contained install (package.ps1's layout) keeps the model in
-        // <exe dir>\model\; otherwise the user cache.
-        model: std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(|d| d.join("model").join("model.onnx")))
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| PathBuf::from(&home).join(".cache").join("vfold").join("model.onnx")),
+        model: None,
         size: 448,
         grid: 4,
         batch: 0,
@@ -164,6 +196,7 @@ fn parse() -> Result<Args, String> {
         json: None,
         threads: std::thread::available_parallelism().map(|n| n.get().saturating_sub(2).max(1)).unwrap_or(4),
         device: "auto".into(),
+        fetch: false,
     };
 
     let mut i = 0;
@@ -177,7 +210,7 @@ fn parse() -> Result<Args, String> {
         };
         match argv[i].as_str() {
             "-k" | "--keep" => { a.k = num(next(i)?, "-k")? as usize; i += 2 }
-            "--model" => { a.model = PathBuf::from(next(i)?); i += 2 }
+            "--model" => { a.model = Some(PathBuf::from(next(i)?)); i += 2 }
             "--size" => { a.size = num(next(i)?, "--size")? as usize; i += 2 }
             "--grid" => { a.grid = num(next(i)?, "--grid")? as usize; i += 2 }
             "--batch" => { a.batch = num(next(i)?, "--batch")? as usize; i += 2 }
@@ -199,7 +232,9 @@ fn parse() -> Result<Args, String> {
             "-o" | "--out" => { a.out = Some(PathBuf::from(next(i)?)); i += 2 }
             "--json" => { a.json = Some(PathBuf::from(next(i)?)); i += 2 }
             "--threads" => { a.threads = num(next(i)?, "--threads")? as usize; i += 2 }
-            "--device" => { a.device = next(i)?; i += 2 }
+            "--device" => { a.device = parts::device(next(i)?)?; i += 2 }
+            "--fetch" => { a.fetch = true; i += 1 }
+            "--no-fetch" => { fetch::turn_off(); i += 1 }
             s if s.starts_with('-') => return Err(format!("unknown flag {s}\n\n{USAGE}")),
             s => {
                 if positional {
@@ -211,7 +246,7 @@ fn parse() -> Result<Args, String> {
             }
         }
     }
-    if !positional {
+    if !positional && !a.fetch {
         return Err(format!("no image directory given\n\n{USAGE}"));
     }
     Ok(a)
@@ -231,8 +266,31 @@ fn main() {
     }
 }
 
+/// The model and the library that runs it, loaded; downloaded when they are
+/// nowhere. Also whether CUDA is worth trying. A model named with --model is
+/// used or refused, never downloaded.
+fn bring(a: &Args) -> Result<(PathBuf, bool), String> {
+    if let Some(m) = a.model.as_ref().filter(|m| !m.is_file()) {
+        return Err(format!("--model {}: no such file", m.display()));
+    }
+    // Before the model: it says what --device cuda lacks, and then nothing is downloaded.
+    let onnx = parts::onnx(&a.device, a.fetch)?;
+    let model = match &a.model {
+        Some(m) => m.clone(),
+        None => parts::model(&MODEL, a.fetch)?.join("model.onnx"),
+    };
+    onnx.start()?;
+    Ok((model, onnx.cuda))
+}
+
 fn run() -> Result<(), String> {
     let a = parse()?;
+    if a.fetch {
+        let (model, _) = bring(&a)?;
+        video::ffmpeg_home(true)?;
+        eprintln!("[vfold] {}", parts::fetched(&model));
+        return Ok(());
+    }
     rayon::ThreadPoolBuilder::new()
         .num_threads(a.threads)
         .build_global()
@@ -244,8 +302,12 @@ fn run() -> Result<(), String> {
     // disk; from there the pipeline is identical to a directory of photographs
     // (and the emitted list points at real JPEGs, which is what downstream
     // consumers of the .txt need).
+    let mut brought = None;
     let src_dir = match video::detect(&a.dir)? {
         Some(videos) => {
+            // Before the long part, so that what cannot be had is known now.
+            brought = Some(bring(&a)?);
+            let ffmpeg = video::ffmpeg_home(false)?;
             let fdir =
                 a.frames_dir.clone().unwrap_or_else(|| video::default_frames_dir(&a.dir));
             eprintln!(
@@ -253,7 +315,7 @@ fn run() -> Result<(), String> {
                 videos.len(),
                 a.vfps
             );
-            video::extract(&videos, &fdir, a.size as u32, a.vfps)?;
+            video::extract(&videos, &fdir, a.size as u32, a.vfps, &ffmpeg)?;
             fdir
         }
         None => a.dir.clone(),
@@ -271,6 +333,11 @@ fn run() -> Result<(), String> {
             paths.len()
         ));
     }
+
+    let (model, cuda) = match brought {
+        Some(b) => b,
+        None => bring(&a)?,
+    };
 
     // --- decode -------------------------------------------------------------
     let t = Instant::now();
@@ -291,7 +358,7 @@ fn run() -> Result<(), String> {
 
     // --- embed --------------------------------------------------------------
     let t = Instant::now();
-    let mut embedder = embed::Embedder::new(&a.model, a.size, a.grid, a.threads, &a.device)?;
+    let mut embedder = embed::Embedder::new(&model, a.size, a.grid, a.threads, &a.device, cuda)?;
     let (mut batch, probed_vram) = if a.batch == 0 {
         embedder.device.auto_batch()
     } else {
@@ -351,7 +418,7 @@ fn run() -> Result<(), String> {
                     embedder.device,
                     e.lines().next().unwrap_or("")
                 );
-                embedder = embed::Embedder::new_on(&a.model, a.size, a.grid, a.threads, below)?;
+                embedder = embed::Embedder::new_on(&model, a.size, a.grid, a.threads, below)?;
                 batch = if a.batch == 0 { embedder.device.auto_batch().0 } else { a.batch };
                 eprintln!("[vfold] device      {} (batch {batch})", embedder.device);
             }

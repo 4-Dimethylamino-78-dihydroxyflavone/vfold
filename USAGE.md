@@ -24,15 +24,35 @@ cargo build --release
 Takes a couple of minutes the first time. The program lands at
 `C:\path\to\vfold\target\release\vfold.exe`.
 
-### 1.2 Download the AI model it uses
+### 1.2 What it downloads by itself
 
-`vfold` looks at images using a model called DINOv3. That model is not included
-(it's 82 MB). Download it once:
+`vfold.exe` is one file. You can copy it alone into an empty folder on any
+64-bit Windows 10 or 11 and run it: the first run downloads what is missing
+(one time, checked, and it says what, how large and under which licence), and
+puts it in `model\` and `runtime\` next to the program. That is the AI model it
+looks at images with (DINOv3, 86 MB), the library that runs it (ONNX Runtime,
+13 MB, or 207 MB where an NVIDIA card can be used) and, for videos, ffmpeg
+(109 MB) if you have none. What your PC already has in `%USERPROFILE%\.cache\vfold`
+is used from there.
+
+To use vfold on a PC without internet, first make the folder complete on one that
+has it:
+
+```powershell
+C:\path\to\vfold\target\release\vfold.exe --fetch
+```
+
+This puts everything into `model\` and `runtime\` next to the program, also what
+your PC already has elsewhere. Its last line says whether the folder can be copied.
+Copy it whole and the next machine needs no internet. Running vfold once is not
+enough for that. `--no-fetch` (or `V_NO_FETCH=1`) forbids downloading.
+
+You can also put the model in place by hand:
 
 ```powershell
 $dir = "$env:USERPROFILE\.cache\vfold"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$base = "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/main"
+$base = "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/48988dfe73065df8d6f5ccc0edc7c8bcf307de41"
 curl.exe -sSL -o "$dir\model.onnx"      "$base/onnx/model.onnx"
 curl.exe -sSL -o "$dir\model.onnx_data" "$base/onnx/model.onnx_data"
 Get-ChildItem $dir | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
@@ -40,7 +60,7 @@ Get-ChildItem $dir | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB
 
 You should see **two** files: `model.onnx` (~0.1 MB) and `model.onnx_data`
 (~82 MB). **You need both.** The first is just the blueprint; the second holds
-the actual weights. With only the first, the program fails at startup.
+the actual weights.
 
 > Use `curl.exe`, not PowerShell's `Invoke-WebRequest`. The `.exe` matters —
 > plain `curl` in PowerShell is an alias for `Invoke-WebRequest` and takes
@@ -96,7 +116,8 @@ Point vfold at a folder of videos (or one video file) instead of photos:
 vfold "D:\Photos\FlightVideos" -k 60 --out chosen.txt
 ```
 
-Requires `ffmpeg`/`ffprobe` on PATH (`winget install Gyan.FFmpeg`). What
+Uses `ffmpeg`/`ffprobe` from PATH or from beside the program, and downloads them
+(109 MB, once) when there are none. What
 happens: every frame of every clip is scored for sharpness (variance of the
 Laplacian — the same `focus` number photos get), the sharpest frame in each
 half-second window survives, and those winners are extracted at full resolution
@@ -243,9 +264,10 @@ The `device` line in the output says where the model ran:
 [vfold] device      CUDA (batch 16, auto)
 ```
 
-`CUDA` is the fast lane. If it says `CPU (higher rungs unavailable: ...)`, read
-the parenthesis — it names exactly what failed (usually a missing CUDA runtime
-or no NVIDIA GPU). The run still works on CPU, just ~6× slower.
+`CUDA` is the fast lane. If it says `CPU` on a machine with an NVIDIA card, a line
+above it says why: either which CUDA 12 or cuDNN 9 libraries were not found, or
+`CPU (higher rungs unavailable: ...)` with the error CUDA gave. The run still
+works on CPU, just ~6× slower.
 
 ---
 
@@ -267,9 +289,11 @@ or no NVIDIA GPU). The run still works on CPU, just ~6× slower.
 |---|---|---|
 | `--size` | 448 | `224` for ~4× speed at some quality cost. Must be a multiple of 16. |
 | `--batch` | 0 (auto) | Auto **probes free VRAM** (via nvidia-smi) and sizes the batch to the card — a 16 GB card maxes out at 64, a 6 GB laptop lands around 25, CPU uses 8 — then **halves itself on out-of-memory** as the safety net. The device line shows the derivation: `CUDA (batch 64, auto from 13.1 GB free VRAM)`. Manual values are only for experiments. |
-| `--device` | auto | `auto` tries CUDA, then CPU. `dml` exists but is opt-in only — the current model export crashes the DirectML provider. `cpu` forces the slow lane. |
+| `--device` | auto | `auto` tries CUDA where CUDA 12 and cuDNN 9 are found, then CPU. `dml` exists but is opt-in only: the current model export crashes the DirectML provider. `cpu` forces the slow lane. |
 | `--overlap` | 8 | Roughly how many photos show the same thing. Raise for very overlapping video frames, lower for sparse handheld sets. |
-| `--model` | `%USERPROFILE%\.cache\vfold\model.onnx` | If you put the model elsewhere. |
+| `--model` | `model\` next to the program, then `%USERPROFILE%\.cache\vfold\`, then downloaded | If you put the model elsewhere. A file named here is never downloaded. |
+| `--fetch` | | Put everything `--device` and video need next to the program, also what this PC already has elsewhere, then stop. Do this before copying the folder to a PC without internet. |
+| `--no-fetch` | | Never download; what is missing is an error that says what to put where. |
 | `--target-sat` | 0.70 | The auto-tuning target. `0.85` sometimes spreads slightly better. Anything below `0.5` degrades. |
 
 ### Leave these alone unless you know why
@@ -293,14 +317,16 @@ Two warnings in particular:
 
 | symptom | cause and fix |
 |---|---|
-| `loading ...model.onnx: ...` at startup | Model missing or incomplete. Redo §1.2 and confirm **both** files exist, with `model.onnx_data` around 82 MB. |
+| `loading ...model.onnx: ...` at startup | A damaged model. Delete `model.onnx` and `model.onnx_data` from the folder it names and run again: they are downloaded anew. |
+| `the download of ... stopped` | No connection, or a broken one. Run again: it goes on where it stopped. Without internet, run `vfold --fetch` on another machine and copy its whole folder. |
 | `no images in <dir>` | Wrong folder, or images are in a subfolder. `vfold` does not search subfolders — point it at the folder actually containing the `.jpg` files. |
 | `-k 64 is not smaller than the 50 images available` | You asked for more photos than exist. Lower `-k`. |
 | `gate left only N eligible frames for k=...` | Too many photos were rejected as unusable. Usually a genuinely bad photo set. As a last resort `--min-neighbours 1`, but inspect the rejects first. |
 | `NO BETTER THAN RANDOM - appearance aliasing likely` | Your scene looks the same everywhere (crops, water, sand, uniform roof) so the program can't tell locations apart by looks. If photos have GPS this should already be handled; if not, GPS is the fix — or accept that a plain evenly-spaced selection is as good here. |
 | Rejects lots of photos from a set that looks fine | Check the listed filenames. If they really are fine, your photos may have too little overlap for the default `--overlap 8`; try `--overlap 4`. |
 | Very slow | Check the `device` line. On CUDA, 500 photos take ~30 s; on CPU ~3–4 minutes. If it fell back to CPU the parenthesis says why. `--size 224 --grid 2` is a further ~4× cheaper. |
-| `device CPU (higher rungs unavailable...)` on a machine with an NVIDIA GPU | The CUDA 12 runtime DLLs aren't findable. Keep the DLLs that the build placed next to `vfold.exe` (`onnxruntime_providers_cuda.dll` etc.) with the exe if you move it, and make sure the NVIDIA driver is current. |
+| `NVIDIA driver found, but not cudart64_12.dll...` | The card needs NVIDIA's CUDA 12 and cuDNN 9, which vfold does not download. Install them so that they are on PATH, or put the DLLs next to `vfold.exe`, or use the bundle from §7. |
+| `device CPU (higher rungs unavailable...)` on a machine with an NVIDIA GPU | The libraries are there and CUDA still failed; the parenthesis says how. Make sure the NVIDIA driver is current. |
 | Out of memory | Lower `--batch` to `4` or `2`. |
 | Paths with spaces fail | Quote them: `vfold "D:\My Photos\Site" -k 64`. |
 | Want to script it | Exit code `0` = success, `1` = error. `--help` also exits `0`. |
@@ -309,22 +335,24 @@ Two warnings in particular:
 
 ## 7. Taking it to another machine (portable bundle)
 
-You don't install vfold on a second machine — you copy a folder. On the machine
-that has the Rust toolchain and CUDA installed, run once:
+You don't install vfold on a second machine. Copying `vfold.exe` alone is enough
+where there is internet (§1.2). For a machine without it, or to have the GPU
+work on one without CUDA 12 and cuDNN 9, copy a folder. On the machine that has
+the Rust toolchain, an NVIDIA driver, CUDA and cuDNN installed, run once:
 
 ```powershell
 cd C:\path\to\vfold
-.\package.ps1          # assembles dist\vfold-win64\  (~1.5 GB)
+.\package.ps1          # assembles dist\vfold-win64\  (~1.9 GB)
 .\package.ps1 -Zip     # ... and zips it for transfer
 ```
 
-The folder contains vfold.exe, the ONNX Runtime providers, the CUDA runtime and
-cuDNN DLLs, and the model itself. The target machine needs **nothing installed**
+The folder contains vfold.exe, ONNX Runtime, the CUDA runtime and cuDNN DLLs,
+ffmpeg, and the model itself. The target machine needs **nothing installed**
 — no CUDA toolkit, no cuDNN, no Rust, no internet. Copy the folder anywhere and
 run from inside it:
 
 ```powershell
-.\vfold.exe "D:\Photos\Site" -k 64 --model .\model\model.onnx
+.\vfold.exe "D:\Photos\Site" -k 64
 ```
 
 - NVIDIA GPU present (any VRAM — a 6 GB laptop is fine, batch self-throttles):
@@ -332,16 +360,14 @@ run from inside it:
 - No NVIDIA GPU: the device line says `CPU` with the reason, and the same
   command completes ~6× slower. Nothing to configure either way.
 
-The one rule: **keep the DLLs in the same folder as the exe.** Windows resolves
-libraries from the exe's directory first; that is the entire mechanism that
-makes the bundle self-contained. Move the exe alone and CUDA quietly becomes
-unavailable.
+The one rule: **keep the DLLs, `runtime\` and `model\` in the same folder as the
+exe.** That is where it looks first. Move the exe alone and it downloads what it
+can again, but not CUDA.
 
-Why 1.5 GB: cuDNN's precompiled GPU kernels (~400 MB) and cuBLAS (~560 MB)
+Why 1.9 GB: cuDNN's precompiled GPU kernels (~400 MB) and cuBLAS (~560 MB)
 simply are that large, and `cufft64_11.dll` (181 MB) must ride along even
 though nothing here uses FFTs — the CUDA provider import-links it, so it fails
-to load without it. This was measured, not assumed (the bundle was tested with
-a stripped PATH on both a GPU and a simulated GPU-less machine).
+to load without it. ONNX Runtime for CUDA is another 310 MB and ffmpeg 190 MB.
 
 ## 8. What it does not do
 
@@ -350,4 +376,4 @@ a stripped PATH on both a GPU and a simulated GPU-less machine).
 - It does **not** look in subfolders.
 - It does **not** modify, move, or delete any of your photos or videos. It only
   reads them. (Video input *adds* files: extracted frames under `vfold_frames`.)
-- It does **not** need internet after the one-time model download.
+- It does **not** need internet once it has what §1.2 lists.

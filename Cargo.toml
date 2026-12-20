@@ -1,6 +1,6 @@
 [package]
 name = "vfold"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Fold a large unordered image set down to the k views that best cover it"
 
@@ -12,16 +12,20 @@ jpeg-decoder = "0.3.2"
 # Fallback decode for non-JPEG input, and the resample to the model's square input.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
 rayon = "1.12.0"
-# `cuda` + `directml` compile both providers in; which one RUNS is decided at
-# startup by a ladder (CUDA -> DirectML -> CPU), each rung tried with
-# error_on_failure so the achieved device is known, not assumed. CUDA needs the
-# CUDA 12 runtime + cuDNN 9 on the host; DirectML needs only a DX12 GPU and
-# ships with Windows; CPU always works.
-ort = { version = "=2.0.0-rc.12", features = ["cuda", "directml"] }
 # EXIF GPS only. Hand-rolling the TIFF/IFD walk is ~120 lines of well-specified
 # but fiddly parsing whose bugs would be silent wrong coordinates, which is the
 # worst possible failure here.
 kamadak-exif = "0.6.1"
+
+# ONNX Runtime. Which device RUNS is decided at startup by a ladder (CUDA ->
+# CPU, DirectML on request), each rung tried with error_on_failure so the
+# achieved device is known, not assumed. CUDA needs the CUDA 12 runtime + cuDNN
+# 9 on the host; DirectML needs only a DX12 GPU; CPU always works. On Windows
+# the library is loaded while running, not linked: src/parts.rs says why.
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-24", "load-dynamic"] }
+[target.'cfg(not(windows))'.dependencies]
+ort = { version = "=2.0.0-rc.12", features = ["cuda", "directml"] }
 
 [profile.release]
 opt-level = 3

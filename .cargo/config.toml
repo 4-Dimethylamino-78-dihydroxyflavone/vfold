@@ -1,0 +1,4 @@
+# Links the C runtime in, so the executable starts on a Windows without the
+# Visual C++ runtime. A RUSTFLAGS environment variable replaces this line.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

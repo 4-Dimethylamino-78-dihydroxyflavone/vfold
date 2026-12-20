@@ -9,6 +9,9 @@ paths to stdout. Nothing links against it. Delete the binary and the rest of the
 pipeline is unchanged. Dependencies are `image`, `jpeg-decoder`, `rayon`, and
 `ort` (ONNX Runtime) — no Python, no torch.
 
+On Windows `vfold.exe` can be copied alone to any x64 machine and run: what it
+needs and does not find it downloads once, see [below](#what-it-downloads).
+
 ```
 vfold <IMAGE_DIR> -k 64 --out skeleton.txt --json diag.json
 ```
@@ -17,9 +20,9 @@ vfold <IMAGE_DIR> -k 64 --out skeleton.txt --json diag.json
   plain English, copy-paste PowerShell recipes, troubleshooting table. Start
   here if you just want to run it.
 - **[package.ps1](package.ps1)** — assembles a fully portable `dist\vfold-win64\`
-  (~1.5 GB: exe + ONNX Runtime providers + CUDA runtime + cuDNN + model) that
-  runs on any Windows x64 machine with nothing installed — GPU when an NVIDIA
-  card is present, CPU otherwise. Verified by stripped-PATH runs both ways.
+  (~1.9 GB: exe + ONNX Runtime + CUDA runtime + cuDNN + model + ffmpeg) that
+  runs on any Windows x64 machine with nothing installed and no network, on
+  the GPU when an NVIDIA card is present, on the CPU otherwise.
 - **[AGENTS.md](AGENTS.md)** — for coding agents wiring this into a
   view-count-limited feed-forward 3D model. How to measure the model's real
   ceiling (rather than guess it), how to size `k`, which JSON fields gate a
@@ -164,9 +167,38 @@ and the only reason the aliasing was caught.
 
 ## Model
 
-Expects the DINOv3 ViT-S/16 ONNX export at
-`%USERPROFILE%\.cache\vfold\model.onnx` (+ `model.onnx_data`), from
-`onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX`. Override with `--model`.
+The DINOv3 ViT-S/16 ONNX export from
+`onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX`: `model.onnx` and
+`model.onnx_data`, looked for in `model\` beside the executable, then in
+`%USERPROFILE%\.cache\vfold\`, and downloaded when in neither. `--model` names
+another; that one is used or refused, never downloaded.
+
+## What it downloads
+
+Once, from where its makers publish it, checked against a pinned SHA-256, into
+`model\` and `runtime\` beside the executable (or `.cache\vfold` and
+`.cache\v-tools` under `%USERPROFILE%` where that folder cannot be written to).
+What the machine already has in that cache, or ffmpeg on PATH, is used from there.
+
+| what | size | when | terms |
+|---|---|---|---|
+| DINOv3 ViT-S/16 | 86 MB | always | Meta's DINOv3 License |
+| ONNX Runtime 1.24.4 | 13 MB | Windows, on the CPU | MIT |
+| ONNX Runtime 1.24.4 for CUDA 12 | 207 MB | Windows, where an NVIDIA driver, CUDA 12 and cuDNN 9 are found (PATH, or beside the executable) | MIT |
+| ONNX Runtime 1.24.4 for DirectML | 25 MB | Windows, `--device dml` | MIT |
+| ffmpeg 8.1 | 109 MB | Windows, video input, when ffmpeg is neither beside the executable nor on PATH | GPLv3 |
+
+For a machine with no network, run `vfold --fetch` and copy its whole folder.
+`--fetch` brings all that `--device` and video need on this machine into `model\`
+and `runtime\` beside the executable, also what is already in the cache or on
+PATH, and stops. A folder that has only been run need not be complete. `--fetch`
+says so when it is not, because the folder cannot be written to or `--model` names
+a file elsewhere. Use the same `--device` on the other machine.
+
+`--no-fetch` or `V_NO_FETCH=1` turns downloading off; what is missing is then an error that says
+what to put where. `V_FETCH_FROM` names a folder, or the address of one, that
+holds the files under their own names. CUDA and cuDNN themselves are not
+downloaded: without them the CPU does the work.
 
 ## Where it fits
 

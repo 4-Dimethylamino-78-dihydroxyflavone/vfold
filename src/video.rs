@@ -22,8 +22,8 @@
 //! frame number, timestamp and sharpness.
 //!
 //! ffmpeg does the decoding. Shipping a video stack inside vfold would triple
-//! the binary for a worse decoder; the dependency is honest — if ffmpeg is
-//! missing the error says so, and nothing else in vfold changes.
+//! the binary for a worse decoder. Where there is none it is downloaded on
+//! Windows, and elsewhere the error says so; nothing else in vfold changes.
 
 use rayon::prelude::*;
 use std::io::Read;
@@ -96,6 +96,47 @@ struct Probe {
     avg_fps: f64,
 }
 
+/// Same build and folder as vloopmap's, so the two share it.
+#[cfg(windows)]
+const FFMPEG: crate::parts::Package = crate::parts::Package {
+    item: crate::fetch::Item {
+        what: "ffmpeg 8.1",
+        name: "ffmpeg-8.1-essentials_build.zip",
+        url: "https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-essentials_build.zip",
+        bytes: 108_771_139,
+        sha256: "8748283d821613d930b0e7be685aaa9df4ca6f0ad4d0c42fd02622b3623463c6",
+        licence: "GPLv3",
+    },
+    folder: "ffmpeg-8.1",
+    members: &[
+        "ffmpeg-8.1-essentials_build/bin/ffmpeg.exe",
+        "ffmpeg-8.1-essentials_build/bin/ffprobe.exe",
+        "ffmpeg-8.1-essentials_build/LICENSE",
+    ],
+    proof: ["bin", "ffprobe.exe"],
+};
+
+/// The folder ffmpeg and ffprobe are run from: empty when both are beside the
+/// executable or on PATH, where starting them by name finds them. PATH does not
+/// count for --fetch (`asked_for`), which makes the folder fit to be copied.
+#[cfg(windows)]
+pub fn ffmpeg_home(asked_for: bool) -> Result<PathBuf, String> {
+    let mut dirs: Vec<PathBuf> = crate::fetch::exe_dir().into_iter().collect();
+    if !(asked_for && crate::parts::portable()) {
+        dirs.extend(std::env::var_os("PATH").iter().flat_map(std::env::split_paths));
+    }
+    let here = |name: &str| dirs.iter().any(|d| d.join(name).is_file());
+    if here("ffmpeg.exe") && here("ffprobe.exe") {
+        return Ok(PathBuf::new());
+    }
+    Ok(crate::parts::package(&FFMPEG, asked_for)?.join("bin"))
+}
+
+#[cfg(not(windows))]
+pub fn ffmpeg_home(_asked_for: bool) -> Result<PathBuf, String> {
+    Ok(PathBuf::new())
+}
+
 fn ffmpeg_missing(tool: &str, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
         format!(
@@ -107,8 +148,8 @@ fn ffmpeg_missing(tool: &str, e: &std::io::Error) -> String {
     }
 }
 
-fn probe(video: &Path) -> Result<Probe, String> {
-    let out = Command::new("ffprobe")
+fn probe(video: &Path, ffmpeg: &Path) -> Result<Probe, String> {
+    let out = Command::new(ffmpeg.join("ffprobe"))
         .args([
             "-v", "error",
             "-select_streams", "v:0",
@@ -168,10 +209,10 @@ fn read_frame(r: &mut impl Read, buf: &mut [u8]) -> Result<bool, String> {
 }
 
 /// Laplacian-variance per frame, decoded at `score_w` px wide via ffmpeg.
-fn score_frames(video: &Path, pr: &Probe, score_w: u32) -> Result<Vec<f32>, String> {
+fn score_frames(video: &Path, pr: &Probe, score_w: u32, ffmpeg: &Path) -> Result<Vec<f32>, String> {
     let sw = score_w.min(pr.w).max(16);
     let sh = ((pr.h as u64 * sw as u64 / pr.w as u64) as u32 / 2 * 2).max(16);
-    let mut child = Command::new("ffmpeg")
+    let mut child = Command::new(ffmpeg.join("ffmpeg"))
         .args(["-v", "error", "-i"])
         .arg(video)
         .args([
@@ -230,12 +271,14 @@ struct Winner {
 }
 
 /// Run the full gate: score, pick winners per window, extract, write manifest.
-/// Returns the number of candidate frames present on disk afterwards.
+/// Returns the number of candidate frames present on disk afterwards. `ffmpeg`
+/// is what `ffmpeg_home` returned.
 pub fn extract(
     videos: &[PathBuf],
     frames_dir: &Path,
     score_w: u32,
     cands_per_sec: f32,
+    ffmpeg: &Path,
 ) -> Result<usize, String> {
     std::fs::create_dir_all(frames_dir)
         .map_err(|e| format!("{}: {e}", frames_dir.display()))?;
@@ -261,7 +304,7 @@ pub fn extract(
     let t0 = std::time::Instant::now();
     let mut winners: Vec<Winner> = Vec::new();
     for video in videos {
-        let pr = probe(video)?;
+        let pr = probe(video, ffmpeg)?;
         if pr.avg_fps > 0.0 && (pr.fps - pr.avg_fps).abs() / pr.fps > 0.005 {
             eprintln!(
                 "[vfold] video       WARNING {}: variable frame rate (r={:.2} vs avg={:.2} fps). \
@@ -273,7 +316,7 @@ pub fn extract(
             );
         }
         let t = std::time::Instant::now();
-        let scores = score_frames(video, &pr, score_w)?;
+        let scores = score_frames(video, &pr, score_w, ffmpeg)?;
         if scores.is_empty() {
             eprintln!("[vfold] video       {}: decoded 0 frames, skipping", video.display());
             continue;
@@ -341,7 +384,7 @@ pub fn extract(
             }
             let part = w.jpg.with_extension("part");
             let seek = ((w.frame as f64 - 0.5) / w.fps).max(0.0);
-            let out = Command::new("ffmpeg")
+            let out = Command::new(ffmpeg.join("ffmpeg"))
                 .args(["-v", "error", "-y", "-ss", &format!("{seek:.6}"), "-i"])
                 .arg(&w.video)
                 .args([

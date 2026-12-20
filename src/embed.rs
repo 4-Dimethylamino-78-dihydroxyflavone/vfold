@@ -128,6 +128,10 @@ fn try_session(model: &Path, threads: usize, dev: Device) -> Result<Session, Str
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| e.to_string())?
         .with_intra_threads(threads)
+        .map_err(|e| e.to_string())?
+        // Idle threads sleep. Microsoft's build has them spin by default, which on
+        // a machine with other work took up to twice as long.
+        .with_intra_op_spinning(false)
         .map_err(|e| e.to_string())?;
     b = match dev {
         Device::Cuda => b
@@ -163,17 +167,18 @@ pub fn ladder_below(dev: Device) -> &'static [Device] {
 impl Embedder {
     /// Build a session on the fastest device that actually works.
     ///
-    /// `device_pref`: `auto` walks CUDA -> DirectML -> CPU and takes the first
-    /// rung that initialises; naming a device pins it and fails loudly rather
-    /// than substituting. CUDA needs the CUDA 12 runtime plus cuDNN 9 on the
-    /// machine; DirectML needs only a DX12-capable GPU (any vendor, ships with
-    /// Windows); CPU always works.
+    /// `device_pref`: `auto` walks CUDA -> CPU and takes the first rung that
+    /// initialises; naming a device pins it and fails loudly rather than
+    /// substituting. CUDA needs the CUDA 12 runtime plus cuDNN 9 on the machine,
+    /// and `cuda` is false when they are not there (see `parts`); DirectML needs
+    /// only a DX12-capable GPU of any vendor; CPU always works.
     pub fn new(
         model: &Path,
         size: usize,
         grid: usize,
         threads: usize,
         device_pref: &str,
+        cuda: bool,
     ) -> Result<Self, String> {
         // DirectML is deliberately NOT in the auto ladder. Measured on this
         // model's export: the DML provider passes session init, then fails a
@@ -184,7 +189,8 @@ impl Embedder {
         // process may be *chosen* (--device dml, e.g. for a future export
         // that works), but must never be *defaulted*.
         let ladder: &[Device] = match device_pref {
-            "auto" => &[Device::Cuda, Device::Cpu],
+            "auto" if cuda => &[Device::Cuda, Device::Cpu],
+            "auto" => &[Device::Cpu],
             "cuda" => &[Device::Cuda],
             "dml" | "directml" => &[Device::DirectMl],
             "cpu" => &[Device::Cpu],

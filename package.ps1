@@ -37,12 +37,9 @@ if ($buildExit -ne 0) { throw "cargo build failed (exit $buildExit)" }
 # --- manifest ---------------------------------------------------------------
 $rel = Join-Path $root "target\release"
 
-# Core: the binary and the ONNX Runtime provider layer (placed by the build).
+# Core: the binary. ONNX Runtime and the rest it brings itself, see below.
 $core = @(
-    (Join-Path $rel "vfold.exe"),
-    (Join-Path $rel "onnxruntime_providers_shared.dll"),
-    (Join-Path $rel "onnxruntime_providers_cuda.dll"),
-    (Join-Path $rel "DirectML.dll")                    # opt-in rung; tiny, keep
+    (Join-Path $rel "vfold.exe")
 )
 
 # CUDA runtime + cuDNN, from the host toolkit. Empirical minimal set — see the
@@ -65,10 +62,12 @@ $cuda = @(
 ) | ForEach-Object { Join-Path $CudaBin $_ }
 
 # Model: bundled so the field machine needs no network and no HuggingFace.
+# Downloaded below when this machine has none.
 $model = @(
     (Join-Path $ModelDir "model.onnx"),
     (Join-Path $ModelDir "model.onnx_data")
 )
+if (-not ((Test-Path $model[0]) -and (Test-Path $model[1]))) { $model = @() }
 
 $docs = @(
     (Join-Path $root "README.md"),
@@ -98,21 +97,31 @@ if ($missing) {
     throw "refusing to emit a bundle that would fail on another machine"
 }
 
-# The bundled model lives at .\model\ relative to the exe; tell the user once.
+# The rest vfold brings itself, into runtime\ and model\ beside it: ONNX Runtime
+# for CUDA (which runs on the CPU too), the Visual C++ runtime, ffmpeg. --fetch
+# does not settle for what is in the cache or on PATH. Set V_FETCH_FROM to a
+# folder that holds the downloads to do this without a network.
+Write-Host "fetching what is not here yet..."
+$ErrorActionPreference = "Continue"
+& (Join-Path $dist "vfold.exe") --fetch --device cuda
+$fetchExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($fetchExit -ne 0) { throw "vfold --fetch failed (exit $fetchExit)" }
+
 @"
 vfold portable bundle
 =====================
 
 Run from this folder:
 
-    .\vfold.exe <IMAGE_DIR> -k 64 --model .\model\model.onnx
+    .\vfold.exe <IMAGE_DIR> -k 64
 
-Everything needed is here: CUDA runtime, cuDNN, ONNX Runtime providers, and
-the DINOv3 model. No installs. On a machine without an NVIDIA GPU the device
+Everything needed is here: CUDA runtime, cuDNN, ONNX Runtime, the DINOv3 model,
+and ffmpeg for video. No installs, no network. On a machine without an NVIDIA GPU the device
 line will say CPU and the run still completes (~6x slower).
 
-Keep the DLLs in the same folder as vfold.exe -- Windows resolves them from
-the exe's directory first, which is what makes this bundle self-contained.
+Keep the DLLs, runtime\ and model\ in the same folder as vfold.exe: that is
+where it looks first, which is what makes this bundle self-contained.
 "@ | Set-Content (Join-Path $dist "START_HERE.txt")
 
 # --- report -----------------------------------------------------------------

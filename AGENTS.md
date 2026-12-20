@@ -284,18 +284,24 @@ Device handling — read the `[vfold] device` line, never assume:
   triggers device demotion mid-run; already-computed descriptors are kept
   (cross-device float drift ~1e-6, far below the similarity floor). Probe
   failure (no nvidia-smi) degrades to batch 16, never to an error.
-- If you relocate `vfold.exe`, take the provider DLLs beside it
-  (`onnxruntime_providers_cuda.dll`, `onnxruntime_providers_shared.dll`,
-  `DirectML.dll`) or CUDA silently becomes unavailable and auto lands on CPU.
+- `vfold.exe` can be relocated alone. On Windows it downloads what it does not
+  find (model, ONNX Runtime, ffmpeg for video; README, "What it downloads"), so
+  **the first run may fetch up to 400 MB**. Run `vfold --fetch` as a set-up
+  step, and set `V_NO_FETCH=1` where a job must not touch the network: what is
+  missing is then exit code 1 with a message that says what to put where. For a
+  machine with no network, run `--fetch` and copy the whole folder: it places
+  everything beside the exe, also what is already in the cache or on PATH, which a
+  normal run uses from there. CUDA 12
+  and cuDNN 9 are not downloaded; without them, auto lands on CPU and stderr
+  names the libraries that are missing.
 - For a machine without the CUDA toolkit, use `package.ps1`: it assembles a
-  fully self-contained `dist\vfold-win64\` (exe + providers + CUDA runtime +
-  cuDNN + model, ~1.5 GB) verified by stripped-PATH runs on both GPU and
-  simulated GPU-less hosts. The DLL manifest is empirical — `cufft64_11.dll`
+  fully self-contained `dist\vfold-win64\` (exe + ONNX Runtime + CUDA runtime +
+  cuDNN + model + ffmpeg, ~1.9 GB). The DLL manifest is empirical: `cufft64_11.dll`
   is import-linked and mandatory despite no FFT ever executing; `cudnn_adv`
   and `nvrtc` are lazily loaded and correctly omitted. Do not edit the
   manifest without re-running the stripped-PATH test. There is no Vulkan
-  rung: `ort/webgpu` does not link on rc.12's prebuilt Windows binaries
-  (verified), so portability = bundled CUDA + universal CPU fallback.
+  rung: none of the ONNX Runtime builds used here has one, so
+  portability = bundled CUDA + universal CPU fallback.
 
 Consequences for agents:
 

@@ -1,7 +1,8 @@
-# Newer cargo (seen with 1.100.0) breaks ort-sys 2.0.0-rc.12: the ONNX Runtime
-# DLLs land in target/release/build/ instead of beside the exe, and a rerun of
-# its build script panics. ort rc.14 fixes that but ships only CUDA 13 binaries,
-# and this project uses CUDA 12. vfold and vsky share those DLLs: move both
+# Newer cargo (seen with 1.100.0) breaks ort-sys 2.0.0-rc.12 where it links ONNX
+# Runtime in, which is everywhere but on Windows: the provider libraries land in
+# target/release/build/ instead of beside the exe, and a rerun of its build
+# script panics. ort rc.14 fixes that but ships only CUDA 13 binaries, and this
+# project uses CUDA 12. vfold and vsky share one ONNX Runtime: move both
 # together, and drop this pin then.
 [toolchain]
 channel = "1.96.0"
