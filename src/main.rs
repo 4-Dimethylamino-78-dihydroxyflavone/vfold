@@ -28,6 +28,7 @@ use std::time::Instant;
 
 struct Args {
     dir: PathBuf,
+    /// EVERY is --no-fold.
     k: usize,
     /// None: the default one, downloaded when it is nowhere.
     model: Option<PathBuf>,
@@ -78,6 +79,9 @@ struct Args {
     fetch: bool,
 }
 
+/// A budget no set reaches: nothing is left out.
+const EVERY: usize = usize::MAX;
+
 /// The default model in its two parts. model.onnx names the other and is what
 /// the rest of the world looks for, so it comes last.
 const MODEL: [fetch::Item; 2] = [
@@ -114,6 +118,8 @@ back to its clip, frame number and timestamp.
 
 OPTIONS:
     -k, --keep <N>          views to select                        [default: 64]
+                            as many as there are, or more: all of them
+        --no-fold           list every image and leave none out; no model is run
         --model <PATH>      DINOv3 ONNX  [default: <exe dir>\\model\\model.onnx,
                             else %USERPROFILE%\\.cache\\vfold\\model.onnx,
                             else downloaded]
@@ -154,9 +160,9 @@ OPTIONS:
         --no-fetch          never download (V_NO_FETCH=1 does the same)
     -h, --help
 
-What a run needs and does not find is downloaded once, into model\\ and runtime\\
-beside the executable, or .cache\\vfold and .cache\\v-tools under %USERPROFILE%
-where that folder cannot be written to: the model (86 MB, Meta's DINOv3 License)
+What a run needs and does not find is downloaded once, into .cache\\vfold and
+.cache\\v-tools under %USERPROFILE%, which every copy of vfold and vsky looks in, or
+beside the executable where that cannot be written to: the model (86 MB, Meta's DINOv3 License)
 and, on Windows, ONNX Runtime (MIT; 13 MB, for CUDA 207 MB, for DirectML 25 MB)
 and, for video without ffmpeg beside vfold.exe or on PATH, ffmpeg (109 MB, GPLv3).
 V_FETCH_FROM=<folder or address> takes the files from there instead.
@@ -210,6 +216,8 @@ fn parse() -> Result<Args, String> {
         };
         match argv[i].as_str() {
             "-k" | "--keep" => { a.k = num(next(i)?, "-k")? as usize; i += 2 }
+            // The last of -k and --no-fold counts, as in vloopmap.
+            "--no-fold" => { a.k = EVERY; i += 1 }
             "--model" => { a.model = Some(PathBuf::from(next(i)?)); i += 2 }
             "--size" => { a.size = num(next(i)?, "--size")? as usize; i += 2 }
             "--grid" => { a.grid = num(next(i)?, "--grid")? as usize; i += 2 }
@@ -306,7 +314,9 @@ fn run() -> Result<(), String> {
     let src_dir = match video::detect(&a.dir)? {
         Some(videos) => {
             // Before the long part, so that what cannot be had is known now.
-            brought = Some(bring(&a)?);
+            if a.k != EVERY {
+                brought = Some(bring(&a)?);
+            }
             let ffmpeg = video::ffmpeg_home(false)?;
             let fdir =
                 a.frames_dir.clone().unwrap_or_else(|| video::default_frames_dir(&a.dir));
@@ -327,11 +337,12 @@ fn run() -> Result<(), String> {
     }
     eprintln!("[vfold] {} images in {}", paths.len(), src_dir.display());
     if a.k >= paths.len() {
-        return Err(format!(
-            "-k {} is not smaller than the {} images available; nothing to fold",
-            a.k,
-            paths.len()
-        ));
+        // The report is about a selection, and there is none to report on.
+        if a.json.is_some() {
+            return Err(format!("--json: all {} images are kept, so there is no selection to report on", paths.len()));
+        }
+        eprintln!("[vfold] nothing to fold: all {} images are kept, in name order", paths.len());
+        return emit(&paths, a.out.as_deref());
     }
 
     let (model, cuda) = match brought {
@@ -588,19 +599,24 @@ fn run() -> Result<(), String> {
         });
 
     // --- emit ---------------------------------------------------------------
-    let lines: Vec<String> =
-        sel.picked.iter().map(|&i| frames[i].path.display().to_string()).collect();
-    println!("{}", lines.join("\n"));
-    if let Some(p) = &a.out {
-        std::fs::write(p, format!("{}\n", lines.join("\n")))
-            .map_err(|e| format!("{}: {e}", p.display()))?;
-        eprintln!("[vfold] wrote {}", p.display());
-    }
+    let picked: Vec<PathBuf> = sel.picked.iter().map(|&i| frames[i].path.clone()).collect();
+    emit(&picked, a.out.as_deref())?;
     if let Some(p) = &a.json {
         write_json(p, &a, &frames, &sim, &gate, &sel, &sp, spatial_audit.as_ref())?;
         eprintln!("[vfold] wrote {}", p.display());
     }
     eprintln!("[vfold] total {:.1}s", t0.elapsed().as_secs_f32());
+    Ok(())
+}
+
+/// The answer: one path a line, on stdout and in the file --out names.
+fn emit(paths: &[PathBuf], out: Option<&Path>) -> Result<(), String> {
+    let lines: String = paths.iter().map(|p| format!("{}\n", p.display())).collect();
+    print!("{lines}");
+    if let Some(p) = out {
+        std::fs::write(p, lines).map_err(|e| format!("{}: {e}", p.display()))?;
+        eprintln!("[vfold] wrote {}", p.display());
+    }
     Ok(())
 }
 

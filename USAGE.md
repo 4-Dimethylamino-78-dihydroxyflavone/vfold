@@ -29,11 +29,12 @@ Takes a couple of minutes the first time. The program lands at
 `vfold.exe` is one file. You can copy it alone into an empty folder on any
 64-bit Windows 10 or 11 and run it: the first run downloads what is missing
 (one time, checked, and it says what, how large and under which licence), and
-puts it in `model\` and `runtime\` next to the program. That is the AI model it
+puts it in `.cache` in your user folder, where every other copy of vfold and vsky
+finds it too. That is the AI model it
 looks at images with (DINOv3, 86 MB), the library that runs it (ONNX Runtime,
 13 MB, or 207 MB where an NVIDIA card can be used) and, for videos, ffmpeg
-(109 MB) if you have none. What your PC already has in `%USERPROFILE%\.cache\vfold`
-is used from there.
+(109 MB) if you have none. What is in `model\` and `runtime\` next to the program is
+used first.
 
 To use vfold on a PC without internet, first make the folder complete on one that
 has it:
@@ -277,7 +278,8 @@ works on CPU, just ~6× slower.
 
 | flag | default | what it does |
 |---|---|---|
-| `-k`, `--keep` | 64 | **How many photos to pick.** The main setting. Must be fewer than you have. |
+| `-k`, `--keep` | 64 | **How many photos to pick.** The main setting. As many as you have, or more, keeps them all. |
+| `--no-fold` | | Leave nothing out: list every photo, in name order. Quick, no AI model is run. |
 | `-o`, `--out` | — | Also write the list to this file. |
 | `--json` | — | Write a detailed report file. Useful for records. |
 | `--gps` | auto | `off` disables GPS. Try this if results look wrong on close-up orbits (see below). |
@@ -320,7 +322,7 @@ Two warnings in particular:
 | `loading ...model.onnx: ...` at startup | A damaged model. Delete `model.onnx` and `model.onnx_data` from the folder it names and run again: they are downloaded anew. |
 | `the download of ... stopped` | No connection, or a broken one. Run again: it goes on where it stopped. Without internet, run `vfold --fetch` on another machine and copy its whole folder. |
 | `no images in <dir>` | Wrong folder, or images are in a subfolder. `vfold` does not search subfolders — point it at the folder actually containing the `.jpg` files. |
-| `-k 64 is not smaller than the 50 images available` | You asked for more photos than exist. Lower `-k`. |
+| `nothing to fold: all 50 images are kept` | You asked for as many photos as there are, or more, so the list holds every one. Lower `-k` to pick fewer. |
 | `gate left only N eligible frames for k=...` | Too many photos were rejected as unusable. Usually a genuinely bad photo set. As a last resort `--min-neighbours 1`, but inspect the rejects first. |
 | `NO BETTER THAN RANDOM - appearance aliasing likely` | Your scene looks the same everywhere (crops, water, sand, uniform roof) so the program can't tell locations apart by looks. If photos have GPS this should already be handled; if not, GPS is the fix — or accept that a plain evenly-spaced selection is as good here. |
 | Rejects lots of photos from a set that looks fine | Check the listed filenames. If they really are fine, your photos may have too little overlap for the default `--overlap 8`; try `--overlap 4`. |

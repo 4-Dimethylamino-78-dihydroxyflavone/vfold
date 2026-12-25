@@ -14,6 +14,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, RgbImage};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// ImageNet statistics, taken from the model's own `preprocessor_config.json`
 /// rather than assumed. Using the wrong constants shifts every descriptor by a
@@ -141,11 +142,24 @@ pub fn laplacian_variance(grey: &[f32], w: usize) -> f32 {
 /// `par_iter().collect()` preserves input order regardless of completion order,
 /// so the returned indices line up with `paths` and stay stable across runs —
 /// which matters because the output is a reproducible frame list.
+///
+/// It counts as it goes: hundreds of large photographs take a minute or more, and
+/// silence for that long, right after a download, looks like a download that hangs.
 pub fn load_all(paths: &[PathBuf], size: u32) -> (Vec<Frame>, Vec<(PathBuf, String)>) {
+    let done = AtomicUsize::new(0);
+    eprint!("\r[vfold] decoding 0/{}", paths.len());
     let results: Vec<Result<Frame, (PathBuf, String)>> = paths
         .par_iter()
-        .map(|p| load(p, size).map_err(|e| (p.clone(), e)))
+        .map(|p| {
+            let r = load(p, size).map_err(|e| (p.clone(), e));
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if n % 10 == 0 {
+                eprint!("\r[vfold] decoding {n}/{}", paths.len());
+            }
+            r
+        })
         .collect();
+    eprint!("\r[vfold] decoding {0}/{0}\r", paths.len());
 
     let mut frames = Vec::with_capacity(results.len());
     let mut failed = Vec::new();

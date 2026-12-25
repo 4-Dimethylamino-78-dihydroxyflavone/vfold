@@ -82,12 +82,24 @@ pub fn model(items: &[Item], asked_for: bool) -> Result<PathBuf, String> {
     Ok(home)
 }
 
-/// Where something missing goes. Nothing is created when it will not be fetched.
+/// Where something missing goes: the first of `shared_first` that can be
+/// written to. Nothing is created when it will not be fetched.
 fn into(homes: &[PathBuf]) -> Result<PathBuf, String> {
+    let homes = shared_first(homes, fetch::exe_dir().as_deref());
     match homes.first() {
         Some(h) if !fetch::allowed() => Ok(h.clone()),
-        _ => fetch::writable(homes),
+        _ => fetch::writable(&homes),
     }
+}
+
+/// `homes` with the user's cache before the folder of the executable. Things
+/// are looked for beside the executable first, but a run that brings one puts
+/// it where every other copy of the tools finds it too: kept beside each, the
+/// same 207 MB came again for every folder a copy stood in. --fetch does not
+/// come here with a choice: it fills the folder of the executable.
+fn shared_first(homes: &[PathBuf], exe_dir: Option<&Path>) -> Vec<PathBuf> {
+    let (beside, shared): (Vec<PathBuf>, Vec<PathBuf>) = homes.iter().cloned().partition(|h| exe_dir.is_some_and(|d| h.starts_with(d)));
+    shared.into_iter().chain(beside).collect()
 }
 
 fn consent(items: &[Item], home: &Path, asked_for: bool) -> Result<(), String> {
@@ -371,7 +383,8 @@ mod windows {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{device, windows::put};
+    use super::{device, shared_first, windows::put};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn only_known_devices_are_let_through() {
@@ -379,6 +392,15 @@ mod tests {
             assert_eq!(device(d.into()).unwrap(), d);
         }
         assert!(device("foo".into()).unwrap_err().contains("auto|cuda|dml|cpu"));
+    }
+
+    #[test]
+    fn what_a_run_downloads_is_shared_between_copies() {
+        let (beside, cache) = (PathBuf::from("D:/tool/runtime"), PathBuf::from("C:/me/.cache/v-tools"));
+        let homes = [beside.clone(), cache.clone()];
+        assert_eq!(shared_first(&homes, Some(Path::new("D:/tool"))), [cache, beside.clone()]);
+        // --fetch gives the one folder it fills, and gets that one.
+        assert_eq!(shared_first(&homes[..1], Some(Path::new("D:/tool"))), [beside]);
     }
 
     #[test]

@@ -176,9 +176,10 @@ another; that one is used or refused, never downloaded.
 ## What it downloads
 
 Once, from where its makers publish it, checked against a pinned SHA-256, into
-`model\` and `runtime\` beside the executable (or `.cache\vfold` and
-`.cache\v-tools` under `%USERPROFILE%` where that folder cannot be written to).
-What the machine already has in that cache, or ffmpeg on PATH, is used from there.
+`.cache\vfold` and `.cache\v-tools` under `%USERPROFILE%` (or `model\` and
+`runtime\` beside the executable where that cannot be written to). Every copy of
+vfold and vsky looks there, so a second copy downloads nothing again. What is
+beside the executable is used first, and so is ffmpeg on PATH.
 
 | what | size | when | terms |
 |---|---|---|---|
