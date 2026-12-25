@@ -53,6 +53,7 @@
 //! In practice such pairs are already visually dissimilar (different faces), so
 //! the cost is small — but `--gps off` restores pure appearance behaviour.
 
+use std::io::{BufRead, Read, Seek};
 use std::path::Path;
 
 /// A frame's position in a local tangent plane, metres, origin at corpus centre.
@@ -71,7 +72,11 @@ fn read_latlon(path: &Path) -> Option<(f64, f64)> {
     let file = std::fs::File::open(path).ok()?;
     let mut buf = std::io::BufReader::new(file);
     let reader = exif::Reader::new();
-    let meta = reader.read_from_container(&mut buf).ok()?;
+    let meta = if buf.fill_buf().ok()?.starts_with(&[0xff, 0xd8]) {
+        reader.read_raw(jpeg_exif(&mut buf).ok()??).ok()?
+    } else {
+        reader.read_from_container(&mut buf).ok()?
+    };
 
     // GPS coordinates are stored as three rationals (degrees, minutes, seconds)
     // with a separate hemisphere reference tag. Sign lives in the ref, not the
@@ -113,6 +118,42 @@ fn read_latlon(path: &Path) -> Option<(f64, f64)> {
         return None;
     }
     Some((lat, lon))
+}
+
+/// The EXIF block of a JPEG, from its header alone.
+///
+/// The exif crate reads on through the image data when there is no such block,
+/// so a set without GPS had every byte of every photo read again here: 5.6 GB
+/// for 700 of them, off the drive the photos had just come from. EXIF stands
+/// before the first scan or nowhere.
+fn jpeg_exif<R: Read + Seek>(r: &mut std::io::BufReader<R>) -> std::io::Result<Option<Vec<u8>>> {
+    let mut two = [0u8; 2];
+    r.read_exact(&mut two)?; // start of image
+    loop {
+        let mut code = [0u8];
+        while code[0] != 0xff {
+            r.read_exact(&mut code)?;
+        }
+        while code[0] == 0xff {
+            r.read_exact(&mut code)?; // any number of 0xff may stand before a marker
+        }
+        match code[0] {
+            0x00 | 0x01 | 0xd0..=0xd7 => continue, // these have no length
+            0xd9 | 0xda => return Ok(None),        // the end, or the first scan
+            _ => {}
+        }
+        r.read_exact(&mut two)?;
+        let len = u16::from_be_bytes(two).saturating_sub(2);
+        if code[0] != 0xe1 {
+            r.seek_relative(len.into())?;
+            continue;
+        }
+        let mut seg = vec![0; len.into()];
+        r.read_exact(&mut seg)?;
+        if seg.starts_with(b"Exif\0\0") {
+            return Ok(Some(seg.split_off(6)));
+        }
+    }
 }
 
 /// Read positions for a whole corpus and project to a local tangent plane.
@@ -423,6 +464,27 @@ mod tests {
     /// report a random baseline that sits between them. Without a working
     /// baseline the metric is unreadable — 13.6 m looks like success until you
     /// learn random scores 14.2 m.
+    #[test]
+    fn exif_is_looked_for_in_the_header_and_no_further() {
+        use std::io::{BufReader, Cursor};
+        let seg = |code: u8, body: &[u8]| [&[0xff, code], &(body.len() as u16 + 2).to_be_bytes()[..], body].concat();
+        let jpeg = |segs: &[Vec<u8>]| [vec![0xff, 0xd8], segs.concat(), seg(0xda, &[0; 10]), vec![7; 1 << 20], vec![0xff, 0xd9]].concat();
+        let find = |bytes: Vec<u8>| {
+            let mut r = BufReader::with_capacity(4096, Cursor::new(bytes));
+            let got = jpeg_exif(&mut r).unwrap();
+            (got, r.get_ref().position())
+        };
+        // Behind a thumbnail and another APP1 (XMP), with fill bytes before it.
+        let xmp = seg(0xe1, b"http://ns.adobe.com/xap/1.0/\0<x/>");
+        let tagged = jpeg(&[seg(0xe0, &[1; 60_000]), xmp.clone(), vec![0xff, 0xff], seg(0xe1, b"Exif\0\0II*\0")]);
+        assert_eq!(find(tagged.clone()).0.unwrap(), b"II*\0");
+        // Nothing there: the megabyte of image data stays unread.
+        let (none, read) = find(jpeg(&[seg(0xe0, &[1; 14]), xmp]));
+        assert!(none.is_none() && read <= 8192, "{read} bytes read");
+        // Cut short in the header: an error, not a panic or a loop.
+        assert!(jpeg_exif(&mut BufReader::new(Cursor::new(&tagged[..100]))).is_err());
+    }
+
     #[test]
     fn spatial_audit_discriminates_spread_from_clumped() {
         let pos = grid(12, 12, 10.0); // 144 frames over 110x110 m

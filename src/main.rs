@@ -460,11 +460,11 @@ fn run() -> Result<(), String> {
     // can. Frames without GPS get neutral weight, so partial tagging degrades
     // smoothly rather than falling off a cliff.
     let kept_paths: Vec<PathBuf> = frames.iter().map(|f| f.path.clone()).collect();
+    let t = Instant::now();
+    let pos = gps::positions(&kept_paths); // the audit at the end wants them too
     let spatial = if a.gps == "off" {
         None
     } else {
-        let t = Instant::now();
-        let pos = gps::positions(&kept_paths);
         let out = gps::spatial_weights(&pos, a.overlap, a.gps_scale);
         match &out {
             Some((_, info)) => eprintln!(
@@ -581,7 +581,7 @@ fn run() -> Result<(), String> {
     // Measured whenever positions exist, independent of whether GPS drove the
     // selection — otherwise the two modes cannot be compared, which was the
     // whole point of measuring.
-    let spatial_audit = gps::coverage_distances(&gps::positions(&kept_paths), &sel.picked)
+    let spatial_audit = gps::coverage_distances(&pos, &sel.picked)
         .map(|d| {
             eprintln!(
                 "[vfold] spatial     nearest selected frame: median {:.1} m, p95 {:.1} m, \
